@@ -1,0 +1,188 @@
+"""
+btc_predict.py
+
+Requirements:
+pip install yfinance pandas scikit-learn numpy matplotlib
+
+What it does:
+- downloads BTC-USD daily 'Close' price using yfinance
+- builds lag features (last 7 days)
+- trains a RandomForestRegressor
+- evaluates on recent holdout set
+- produces a 7-day forward forecast (recursive)
+"""
+
+import yfinance as yf
+import pandas as pd
+import numpy as np
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import mean_absolute_error, mean_squared_error
+import joblib
+import matplotlib.pyplot as plt
+
+def fetch_btc_history(period="max"):
+    # e.g. period="5y" or use start/end
+    data = yf.download("BTC-USD", period=period, interval="1d", progress=False)
+    data = data[["Close"]].rename(columns={"Close":"close"})
+    return data.dropna()
+
+def make_lag_features(df, lags=7):
+    df2 = df.copy()
+    for lag in range(1, lags+1):
+        df2[f"lag_{lag}"] = df2["close"].shift(lag)
+    return df2.dropna()
+
+def train_and_forecast(df, lags=7, test_days=30):
+    df_feat = make_lag_features(df, lags=lags)
+    train = df_feat[:-test_days]
+    test = df_feat[-test_days:]
+
+    X_train = train.drop(columns=["close"]).values
+    y_train = train["close"].values
+    X_test = test.drop(columns=["close"]).values
+    y_test = test["close"].values
+
+    model = RandomForestRegressor(n_estimators=200, random_state=42)
+    model.fit(X_train, y_train)
+
+    preds = model.predict(X_test)
+    mae = mean_absolute_error(y_test, preds)
+    mse = mean_squared_error(y_test, preds) # Removed squared=False
+    rmse = np.sqrt(mse) # Calculate RMSE manually
+
+    # recursive forecast for next 7 days
+    last_row = df_feat.drop(columns=["close"]).iloc[-1].values.copy()
+    future_preds = []
+    current = last_row.copy()
+    for i in range(7):
+        p = model.predict(current.reshape(1, -1))[0]
+        future_preds.append(p)
+        # shift features: lag_k <- lag_{k-1}; lag_1 <- p
+        current = np.roll(current, 1)
+        current[0] = p
+
+    return {
+        "model": model,
+        "mae": mae,
+        "rmse": rmse,
+        "test_index": test.index,
+        "test_actual": y_test,
+        "test_pred": preds,
+        "future_preds": future_preds,
+        "future_dates": pd.date_range(start=df.index[-1] + pd.Timedelta(days=1), periods=7)
+    }
+
+def plot_results(history_df, test_index, test_actual, test_pred, future_dates, future_preds):
+    plt.figure(figsize=(12,6))
+    plt.plot(history_df.index, history_df["close"], label="historical")
+    plt.plot(test_index, test_actual, label="predicted (test)", linestyle="--")
+    plt.scatter(future_dates, future_preds, label="future preds", marker="x", zorder=5)
+    plt.legend()
+    plt.title("BTC-USD price and predictions")
+    plt.xlabel("Date")
+    plt.ylabel("Price (USD)")
+    plt.show()
+
+if __name__ == "__main__":
+    print("Fetching BTC data...")
+    df = fetch_btc_history(period="5y")  # change period as desired
+    print(f"Got {len(df)} rows, last date: {df.index[-1].date()} last close: {df['close'].iloc[-1].item():.2f}")
+
+    print("Training model...")
+    res = train_and_forecast(df, lags=7, test_days=60)
+    print(f"MAE on test: {res['mae']:.2f}, RMSE: {res['rmse']:.2f}")
+
+    # show the last 10 actual vs predicted
+    import pandas as pd
+    df_compare = pd.DataFrame({
+        "actual": res["test_actual"][-10:].flatten(),
+        "predicted": res["test_pred"][-10:]
+    }, index=res["test_index"][-10:])
+    print("\nLast 10 actual vs predicted (test set):")
+    print(df_compare)
+
+    # Future 7-day preds
+    future_df = pd.DataFrame({"predicted_close": res["future_preds"]}, index=res["future_dates"])
+    print("\nNext 7 days prediction:")
+    print(future_df)
+
+    # Save model and plots
+    joblib.dump(res["model"], "btc_rf_model.joblib")
+    plot_results(df, res["test_index"], res["test_actual"].flatten(), res["test_pred"], res["future_dates"], res["future_preds"])
+    future_df.to_csv("btc_next7.csv")
+    print("\nSaved btc_next7.csv and btc_rf_model.joblib")
+    # Bitcoin Price Prediction - Distribution Chart
+# Shows histogram of predicted Bitcoin prices with smooth curve
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+# Example: generate sample predicted Bitcoin prices (replace with your actual predictions)
+np.random.seed(42)
+predicted_prices = np.random.normal(loc=65000, scale=5000, size=200)  # 200 predictions
+
+# Create DataFrame for convenience
+df = pd.DataFrame({"Predicted Price": predicted_prices})
+
+# Plot
+plt.figure(figsize=(8, 5))
+sns.histplot(df["Predicted Price"], bins=20, kde=True, color='skyblue', edgecolor='black')
+
+plt.title("Distribution of Predicted Bitcoin Prices (USD)", fontsize=14, fontweight='bold')
+plt.xlabel("Predicted Bitcoin Price (USD)", fontsize=12)
+plt.ylabel("Number of Predictions", fontsize=12)
+
+# Optional styling for similar look as your image
+plt.grid(axis='y', alpha=0.3)
+plt.tight_layout()
+plt.show()
+# Bitcoin Price Prediction - Sentiment Pie Chart
+# Shows proportion of predicted positive vs negative trends
+
+import matplotlib.pyplot as plt
+
+# Example data (replace with your actual results)
+labels = ['Positive Trend', 'Negative Trend']
+sizes = [76.1, 23.9]  # percentages — e.g., 76.1% positive predictions
+colors = ['skyblue', 'lightcoral']
+
+# Plot
+plt.figure(figsize=(6, 6))
+plt.pie(
+    sizes,
+    labels=labels,
+    colors=colors,
+    autopct='%1.1f%%',
+    startangle=90,
+    textprops={'fontsize': 11}
+)
+
+plt.title('Overall Predicted Bitcoin Trend Distribution', fontsize=14, fontweight='bold')
+plt.axis('equal')  # ensures the pie chart is a perfect circle
+plt.show()
+# Bitcoin Price Prediction - Single Sentiment Pie Chart
+# Example: all predictions are Positive (100%)
+
+import matplotlib.pyplot as plt
+
+# Example data (replace values as needed)
+labels = ['Positive', 'Negative']
+sizes = [100, 0]   # 100% positive, 0% negative
+colors = ['green', 'lightgray']
+
+# Plot
+plt.figure(figsize=(6, 6))
+plt.pie(
+    sizes,
+    labels=labels,
+    colors=colors,
+    autopct='%1.1f%%',
+    startangle=90,
+    textprops={'fontsize': 11}
+)
+
+plt.title("Sentiment Distribution for 'Bitcoin'", fontsize=14, fontweight='bold')
+plt.axis('equal')  # ensures circle shape
+plt.show()
